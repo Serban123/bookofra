@@ -1,0 +1,455 @@
+<!DOCTYPE html>
+<html lang="ro">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Phaser 3.90 – Book-of-Ra style (all features, new particles)</title>
+  <script src="https://cdn.jsdelivr.net/npm/phaser@3/dist/phaser.min.js"></script>
+  <style>
+    :root { color-scheme: dark; }
+    html,body { height:100%; }
+    body { margin:0; background:#0d0f1a; font-family: system-ui, Arial, sans-serif; color:#eef2ff; }
+    #ui { position:absolute; inset:auto 0 0 0; display:flex; justify-content:center; pointer-events:none; }
+    .panel {
+      width:min(1120px, 98vw); margin:10px auto; padding:10px 12px;
+      background:#121842; border:1px solid #2a3180; border-radius:14px;
+      display:grid; grid-template-columns: repeat(16, auto); gap:8px; align-items:center;
+      box-shadow: 0 10px 30px rgba(0,0,0,.35); pointer-events:auto;
+    }
+    .pill { padding:8px 12px; background:#0b1034; border:1px solid #2b3170; border-radius:999px; font-weight:700; }
+    .btn  { padding:10px 14px; border-radius:10px; border:1px solid #3b46b5; background:#2a35a0; color:white; font-weight:800; cursor:pointer; }
+    .btn.ghost{ background:transparent; border-color:#2b3170; }
+    .btn.warn{ background:#7a2f2f; border-color:#b44; }
+    .btn.good{ background:#2f7a45; border-color:#3bb466; }
+    .btn:disabled{opacity:.55; cursor:not-allowed;}
+    input[type="number"]{
+      width:80px; padding:8px 10px; border-radius:10px; border:1px solid #2b3170;
+      background:#0b1034; color:#eef2ff; font-weight:700;
+    }
+    .wide { grid-column:1/-1; color:#ffdca8; min-height:22px; }
+    .small { font-size:12px; opacity:.85; }
+    .overlay {
+      position:absolute; inset:0; display:none; align-items:center; justify-content:center; background:rgba(0,0,0,.6);
+    }
+    .sheet {
+      width:min(900px,95vw); max-height:85vh; overflow:auto;
+      background:#0f1338; border:1px solid #2b3170; border-radius:14px; padding:16px; box-shadow:0 12px 40px rgba(0,0,0,.5);
+    }
+    .sheet h2{ margin:0 0 10px; }
+    .close { float:right; padding:6px 10px; border-radius:8px; background:#2a35a0; border:1px solid #3b46b5; color:#fff; cursor:pointer; }
+    table { width:100%; border-collapse:collapse; }
+    th,td { border-bottom:1px solid #2b3170; padding:8px; text-align:left; }
+    th { color:#9db0ff; position:sticky; top:0; background:#0f1338; }
+    .tag { padding:4px 8px; border-radius:999px; font-size:12px; border:1px solid #3b46b5; background:#1a205c; }
+    .muted { opacity:.8; font-size:13px; }
+  </style>
+</head>
+<body>
+  <div id="game"></div>
+
+  <div id="ui">
+    <div class="panel">
+      <div class="pill">💰 Sold: <span id="bal">1000</span> lei</div>
+      <div class="pill">Bet/linie: <span id="bet">1</span></div>
+      <button id="minus" class="btn ghost">−</button>
+      <button id="plus"  class="btn ghost">+</button>
+
+      <button id="spin"  class="btn">🎰 SPIN</button>
+
+      <div class="pill">Auto-Spin:</div>
+      <input id="autoCount" type="number" min="1" value="25" />
+      <button id="autoStart" class="btn">▶ Start</button>
+      <button id="autoStop"  class="btn warn" disabled>⏹ Stop</button>
+
+      <div class="pill">Auto-Stop: Profit</div>
+      <input id="autoTakeProfit" type="number" min="0" value="200" />
+      <div class="pill">Pierdere</div>
+      <input id="autoStopLoss" type="number" min="0" value="300" />
+
+      <button id="payBtn" class="btn ghost">📜 Paytable</button>
+      <button id="mute"  class="btn ghost" aria-pressed="false">🔊</button>
+
+      <div id="msg" class="wide"></div>
+      <div id="sub" class="wide small"></div>
+    </div>
+  </div>
+
+  <!-- PAYTABLE -->
+  <div id="paytable" class="overlay">
+    <div class="sheet">
+      <button id="payClose" class="close">Închide ✖</button>
+      <h2>📜 Paytable</h2>
+      <p class="muted">Grilă 5×3, 10 linii fixe. <span class="tag">BOOK</span> = Wild + Scatter (3+ oriunde → 10 Free Spins). În Free Spins: câștiguri x2 și <b>Expanding Symbol</b> aleator.</p>
+      <table>
+        <thead><tr><th>Simbol</th><th>3-la-rând</th><th>4-la-rând</th><th>5-la-rând</th></tr></thead>
+        <tbody id="payRows"></tbody>
+      </table>
+    </div>
+  </div>
+
+  <!-- GAMBLE -->
+  <div id="gamble" class="overlay">
+    <div class="sheet" style="max-width:520px;">
+      <button id="gambleClose" class="close">Renunță ✖</button>
+      <h2>🎲 Gamble – Double or Nothing</h2>
+      <p>Sumă curentă de pariat: <b><span id="gambleAmt">0</span> lei</b></p>
+      <div style="display:flex;gap:10px;flex-wrap:wrap;margin-top:8px;">
+        <button id="btnCollect" class="btn good">👜 Collect</button>
+        <button id="btnGamble" class="btn">⚡ Double (50/50)</button>
+      </div>
+      <p id="gambleMsg" class="muted" style="margin-top:8px;"></p>
+    </div>
+  </div>
+
+  <script>
+    // ---------- localStorage ----------
+    const LS_KEY='phaser_slot_v390_all';
+    const loadLS=()=>{ try{return JSON.parse(localStorage.getItem(LS_KEY)||'{}')}catch(e){return{}} };
+    const saveLS=(x)=>localStorage.setItem(LS_KEY, JSON.stringify({...loadLS(),...x}));
+
+    // ---------- Audio ----------
+    const Sfx=(()=>{const C=new (window.AudioContext||window.webkitAudioContext)();let m=!!loadLS().muted;const now=()=>C.currentTime;
+      function tone(f=440,d=0.12,t='triangle',v=0.05,at=now()){ if(m) return; const o=C.createOscillator(), g=C.createGain(); o.type=t; o.frequency.value=f;
+        g.gain.setValueAtTime(0,at); g.gain.linearRampToValueAtTime(v,at+0.01); g.gain.exponentialRampToValueAtTime(0.0001,at+d);
+        o.connect(g).connect(C.destination); o.start(at); o.stop(at+d+0.05); }
+      return {
+        roll(){ tone(300+Math.random()*200, .06, 'square', .03); },
+        win(){ [523.25, 627, 784, 930].forEach((f,i)=>tone(f,.1,'triangle',.06,now()+i*.11)); },
+        scatter(){ [494,659,831].forEach((f,i)=>tone(f,.12,'sine',.05,now()+i*.12)); },
+        coin(){ [400,520,660,520].forEach((f,i)=>tone(f,.07,'square',.05,now()+i*.07)); },
+        mute(x){ m=x; saveLS({muted:x}); }, isMuted(){return m;}
+      };
+    })();
+
+    // ---------- Phaser setup ----------
+    const W=1120,H=720, cellW=160, cellH=140, gridX=(W-cellW*5)/2, gridY=70;
+    const game=new Phaser.Game({type:Phaser.AUTO,parent:'game',width:W,height:H,backgroundColor:'#0d0f1a',scene:{preload,create}});
+
+    const SYM=['PH','SC','AN','F','A','K','Q','J','T','BOOK'];
+    const PAY={PH:{3:20,4:100,5:500},SC:{3:16,4:60,5:250},AN:{3:12,4:40,5:150},F:{3:8,4:30,5:120},A:{3:6,4:20,5:80},K:{3:6,4:20,5:80},Q:{3:4,4:12,5:60},J:{3:4,4:12,5:60},T:{3:4,4:10,5:50},BOOK:{3:2,4:20,5:200}};
+    const WILD='BOOK',SCATTER='BOOK';
+    const LINES=[[1,1,1,1,1],[0,0,0,0,0],[2,2,2,2,2],[0,1,2,1,0],[2,1,0,1,2],[0,0,1,2,2],[2,2,1,0,0],[1,0,0,0,1],[1,2,2,2,1],[0,1,1,1,0]];
+
+    const ls=loadLS();
+    const state={
+      rows:3, cols:5, grid:[], spinning:false,
+      balance:Number.isFinite(ls.balance)?ls.balance:1000,
+      betPerLine:Number.isFinite(ls.betPerLine)?ls.betPerLine:1,
+      freeSpins:0, expandingSymbol:null,
+      auto:{running:false, remaining:0, startBalance:0, tp:Number.isFinite(ls.tp)?ls.tp:200, sl:Number.isFinite(ls.sl)?ls.sl:300},
+      pendingWin:0
+    };
+
+    // scene refs
+    let ui={}, reels=[], gFrame, gLines, gCells, gExp, gGlow;
+    // Particles (Phaser 3.60+): emitters directe
+    let confettiEmitters=[]; // array de ParticleEmitter
+    let sparkEmitter=null;   // ParticleEmitter
+    let wildRects=[];
+
+    // ---------- preload: generăm texturi locale pt. particule ----------
+    function preload(){
+      const colors=[0xffd166,0xf94144,0x90be6d,0x577590,0xf3722c,0x43aa8b,0xf9c74f];
+      colors.forEach((c,i)=>{
+        const g=this.make.graphics({x:0,y:0,add:false});
+        g.fillStyle(c,1); g.fillCircle(3,3,3);
+        g.generateTexture('dot'+i, 6, 6); g.destroy();
+      });
+      this.textures.generate('px', { data:['1'], pixelWidth:2, pixelHeight:2 });
+    }
+
+    function create(){
+      const s=this;
+      s.add.text(W/2,28,'Book-of-Ra style – Phaser 3.90',{fontSize:'22px',color:'#eef2ff'}).setOrigin(0.5);
+
+      gFrame=s.add.graphics(); drawFrame(gFrame);
+      gLines=s.add.graphics(); gCells=s.add.graphics(); gExp=s.add.graphics(); gGlow=s.add.graphics();
+
+      // Confetti emitters (noi): un emitter per culoare
+      const confCols=[0xffd166,0xf94144,0x90be6d,0x577590,0xf3722c,0x43aa8b,0xf9c74f];
+      confettiEmitters = confCols.map((_, i) => {
+        const em = s.add.particles(
+          W/2, gridY + cellH*1.4, 'dot'+i,
+          {
+            quantity: 0,
+            speed: { min: 100, max: 320 },
+            angle: { min: 230, max: 310 },
+            gravityY: 420,
+            lifespan: 1400,
+            scale: { start: 1, end: 0 },
+            emitting: false
+          }
+        );
+        em.setDepth(1000);
+        return em;
+      });
+
+      // Scântei pentru scatter
+      sparkEmitter = s.add.particles(
+        W/2, gridY + cellH*1.5, 'px',
+        {
+          quantity: 0,
+          speed: { min: 60, max: 200 },
+          angle: { min: 0, max: 360 },
+          lifespan: 650,
+          scale: { start: 2.3, end: 0 },
+          tint: [0xfff3bf, 0xffe066, 0xffc300],
+          emitting: false
+        }
+      );
+
+      // role
+      for(let c=0;c<state.cols;c++){ reels[c]=s.add.container(gridX+c*cellW,gridY); }
+      fillInitial(s);
+
+      hookUI(s);
+    }
+
+    // ---------- UI / HUD ----------
+    function hookUI(scene){
+      const $=id=>document.getElementById(id);
+      const balEl=$('bal'), betEl=$('bet'), msgEl=$('msg'), subEl=$('sub');
+      const btnSpin=$('spin'), btnMinus=$('minus'), btnPlus=$('plus'), btnMute=$('mute');
+      const autoCount=$('autoCount'), autoStart=$('autoStart'), autoStop=$('autoStop');
+      const autoTP=$('autoTakeProfit'), autoSL=$('autoStopLoss');
+      const payBtn=$('payBtn'), payDlg=$('paytable'), payClose=$('payClose'), payRows=$('payRows');
+
+      const order=['PH','SC','AN','F','A','K','Q','J','T','BOOK'];
+      payRows.innerHTML=order.map(sy=>`<tr><td><b>${label(sy)}</b>${sy==='BOOK'?' <span class="tag">WILD</span> <span class="tag">SCATTER</span>':''}</td><td>${PAY[sy][3]||0}×</td><td>${PAY[sy][4]||0}×</td><td>${PAY[sy][5]||0}×</td></tr>`).join('');
+
+      function refreshHUD(){
+        balEl.textContent=state.balance; betEl.textContent=state.betPerLine;
+        saveLS({balance:state.balance, betPerLine:state.betPerLine, tp:Number(autoTP.value||0), sl:Number(autoSL.value||0), autoCount:Number(autoCount.value||0)});
+        msgEl.innerHTML = state.freeSpins>0 ? `🥇 FREE SPINS rămase: <b>${state.freeSpins}</b>${state.expandingSymbol?` | ⭐ Expanding: <b>${label(state.expandingSymbol)}</b>`:''}` : '';
+      }
+      function setMsg(t){ subEl.textContent=t||''; }
+      ui={refreshHUD,setMsg,setButtons:(on)=>{btnSpin.disabled=!on||state.auto.running||state.pendingWin>0; btnMinus.disabled=!on||state.auto.running||state.pendingWin>0; btnPlus.disabled=!on||state.auto.running||state.pendingWin>0; autoStart.disabled=!on||state.auto.running||state.pendingWin>0;}};
+
+      // init HUD
+      autoTP.value=state.auto.tp; autoSL.value=state.auto.sl; autoCount.value=Number.isFinite(loadLS().autoCount)?loadLS().autoCount:25;
+      refreshHUD();
+
+      btnSpin.onclick=()=>{ if(!state.spinning && state.pendingWin===0) spin(scene); };
+      btnMinus.onclick=()=>{ if(state.spinning||state.auto.running||state.pendingWin>0) return; state.betPerLine=Math.max(1,state.betPerLine-1); refreshHUD(); };
+      btnPlus.onclick =()=>{ if(state.spinning||state.auto.running||state.pendingWin>0) return; state.betPerLine=Math.min(50,state.betPerLine+1); refreshHUD(); };
+
+      btnMute.textContent=Sfx.isMuted()?'🔇':'🔊';
+      btnMute.onclick=()=>{ const m=!Sfx.isMuted(); Sfx.mute(m); btnMute.textContent=m?'🔇':'🔊'; btnMute.setAttribute('aria-pressed',String(!m)); };
+
+      payBtn.onclick =()=> payDlg.style.display='flex';
+      payClose.onclick=()=> payDlg.style.display='none';
+      payDlg.onclick   =e=>{ if(e.target===payDlg) payDlg.style.display='none'; };
+
+      autoStart.onclick=async()=>{
+        if(state.auto.running||state.spinning||state.pendingWin>0) return;
+        const n=Math.max(1,Math.floor(Number(autoCount.value)||0));
+        state.auto.tp=Math.max(0,Math.floor(Number(autoTP.value)||0));
+        state.auto.sl=Math.max(0,Math.floor(Number(autoSL.value)||0));
+        saveLS({tp:state.auto.tp, sl:state.auto.sl, autoCount:n});
+        state.auto.running=true; state.auto.remaining=n; state.auto.startBalance=state.balance;
+        autoStart.disabled=true; autoStop.disabled=false;
+        while(state.auto.running && state.auto.remaining>0){
+          if(state.spinning || state.pendingWin>0){ await wait(50); continue; }
+          const totalBet=10*state.betPerLine;
+          if(state.freeSpins===0 && state.balance<totalBet){ setMsg('Auto-Spin oprit: fonduri insuficiente.'); break; }
+          await spin(scene,true);
+          while(state.pendingWin>0 && state.auto.running){ await wait(50); }
+          if(state.freeSpins===0) state.auto.remaining--;
+          const pnl=state.balance - state.auto.startBalance;
+          if(state.auto.tp>0 && pnl>=state.auto.tp){ setMsg(`Auto-Spin oprit: profit +${state.auto.tp} lei.`); break; }
+          if(state.auto.sl>0 && -pnl>=state.auto.sl){ setMsg(`Auto-Spin oprit: pierdere −${state.auto.sl} lei.`); break; }
+        }
+        state.auto.running=false; autoStart.disabled=false; autoStop.disabled=true;
+      };
+      autoStop.onclick=()=>{ state.auto.running=false; autoStart.disabled=false; autoStop.disabled=true; setMsg('Auto-Spin oprit manual.'); };
+
+      // Gamble overlay
+      hookGambleUI(scene);
+    }
+
+    function hookGambleUI(scene){
+      const $=id=>document.getElementById(id);
+      const gDlg=$('gamble'), gClose=$('gambleClose'), gAmt=$('gambleAmt'), gMsg=$('gambleMsg'), btnCollect=$('btnCollect'), btnGamble=$('btnGamble');
+      const openGamble=()=>{ gAmt.textContent=state.pendingWin; gMsg.textContent='Alege: încasezi sau dublare 50/50.'; gDlg.style.display='flex'; };
+      const closeGamble=()=>{ gDlg.style.display='none'; gMsg.textContent=''; };
+      gClose.onclick=()=>{ if(state.pendingWin>0){ state.balance+=state.pendingWin; state.pendingWin=0; ui.refreshHUD(); } closeGamble(); ui.setButtons(true); };
+      btnCollect.onclick=()=>{ if(state.pendingWin>0){ state.balance+=state.pendingWin; state.pendingWin=0; ui.refreshHUD(); } closeGamble(); ui.setButtons(true); };
+      btnGamble.onclick=async()=>{ if(state.pendingWin<=0) return; Sfx.coin(); btnGamble.disabled=true; btnCollect.disabled=true; gMsg.textContent='Se aruncă moneda...'; await wait(600);
+        if(Math.random()<0.5){ state.pendingWin*=2; gAmt.textContent=state.pendingWin; gMsg.textContent='✅ Ai dublat! Poți încasa sau mai încerci?'; btnGamble.disabled=false; btnCollect.disabled=false; }
+        else { state.pendingWin=0; gMsg.textContent='❌ Ai pierdut. Win pierdut.'; await wait(600); closeGamble(); ui.setButtons(true); }
+        ui.refreshHUD();
+      };
+      ui.openGamble=openGamble; ui.closeGamble=closeGamble;
+    }
+
+    // ---------- Drawing / Symbols ----------
+    function drawFrame(g){
+      g.clear(); g.lineStyle(4,0x3a2a10,1); g.fillStyle(0x1a1228,1);
+      const w=cellW*5, h=cellH*3; g.fillRect(gridX-18,gridY-18,w+36,h+36); g.strokeRect(gridX-18,gridY-18,w+36,h+36);
+      g.lineStyle(2,0x2a2158,1);
+      for(let r=1;r<3;r++) g.lineBetween(gridX,gridY+r*cellH, gridX+w,gridY+r*cellH);
+      for(let c=1;c<5;c++) g.lineBetween(gridX+c*cellW,gridY, gridX+c*cellW,gridY+h);
+    }
+    function label(s){ return ({PH:'Pharaoh',SC:'Scarab',AN:'Ankh',F:'Falcon',A:'A',K:'K',Q:'Q',J:'J',T:'10',BOOK:'BOOK'})[s]||s; }
+    function color(s){ return ({PH:'#ffd166',SC:'#06d6a0',AN:'#f4a261',F:'#90e0ef',A:'#e76f51',K:'#a8dadc',Q:'#cdb4db',J:'#bde0fe',T:'#f1fa8c',BOOK:'#f9c74f'})[s]||'#e8ecff'; }
+    function deco(s){ return ({PH:'👑',SC:'🪲',AN:'☥',F:'🦅',BOOK:'📕'})[s]||'★'; }
+    function bagSymbol(){ const bag=['PH','SC','AN','F','A','K','Q','J','T','T','A','K','Q','J','SC','AN','F','PH','BOOK','T','A','K','Q','J']; return bag[(Math.random()*bag.length)|0]; }
+    function wait(ms){ return new Promise(r=>setTimeout(r,ms)); }
+
+    function cellContainer(scene,sym,c,r){
+      const cont=scene.add.container(0,r*cellH);
+      const rect=scene.add.rectangle(0,0,cellW-8,cellH-8,0x0f1338).setOrigin(0,0).setStrokeStyle(2,0x2b3170);
+      const t=scene.add.text((cellW-8)/2,(cellH-8)/2,label(sym),{fontSize:'28px',fontStyle:'700',color:color(sym)}).setOrigin(0.5);
+      const d=scene.add.text(8,cellH-26,deco(sym),{fontSize:'18px',color:'#f6e08f',fontStyle:'700'}).setOrigin(0,0.5);
+      cont.add([rect,t,d]); cont.name=sym; return cont;
+    }
+    function fillInitial(scene){
+      state.grid=[]; for(let r=0;r<state.rows;r++){ const row=[]; for(let c=0;c<state.cols;c++) row.push(bagSymbol()); state.grid.push(row); }
+      render(scene,state.grid);
+    }
+    function render(scene,grid){
+      reels.forEach(cont=>cont.removeAll(true));
+      for(let c=0;c<state.cols;c++) for(let r=0;r<state.rows;r++){ reels[c].add(cellContainer(scene,grid[r][c],c,r)); }
+    }
+
+    // ---------- Spin ----------
+    async function spin(scene, fromAuto=false){
+      if(state.spinning) return;
+      if(state.pendingWin>0){ ui.setMsg('Finalizează Gamble/Collect înainte de un nou spin.'); return; }
+      state.spinning=true; ui.setButtons(false); ui.setMsg(''); gLines.clear(); gCells.clear(); gExp.clear(); gGlow.clear(); wildRects.forEach(r=>r.destroy()); wildRects=[];
+
+      if(state.freeSpins>0 && !state.expandingSymbol){ state.expandingSymbol = SYM.filter(s=>s!==WILD)[(Math.random()*9)|0]; }
+
+      const totalBet=10*state.betPerLine;
+      if(state.freeSpins===0){
+        if(state.balance<totalBet){ ui.setMsg('Fonduri insuficiente.'); state.spinning=false; ui.setButtons(true); return; }
+        state.balance-=totalBet;
+      }
+      ui.refreshHUD();
+
+      // rezultat
+      const target=[]; for(let r=0;r<state.rows;r++){ const row=[]; for(let c=0;c<state.cols;c++) row.push(bagSymbol()); target.push(row); }
+      await animateAll(scene,target);
+      state.grid=target;
+
+      // glow pe BOOK
+      glowWilds(scene);
+
+      // Expanding FS
+      let expandWin=0;
+      if(state.freeSpins>0 && state.expandingSymbol){
+        const sym=state.expandingSymbol, reelsWith=[];
+        for(let c=0;c<state.cols;c++){ let f=false; for(let r=0;r<state.rows;r++){ if(state.grid[r][c]===sym){f=true;break;} } if(f) reelsWith.push(c); }
+        if(reelsWith.length>=3){
+          const pay=PAY[sym]||{}, base=reelsWith.length===5?pay[5]:reelsWith.length===4?pay[4]:pay[3]||0;
+          expandWin=base*state.betPerLine;
+          await highlightExp(reelsWith,sym);
+        }
+      }
+
+      // Linii
+      const res=evalLines(state.grid); const mult = state.freeSpins>0 ? 2 : 1;
+      let lineWin = res.win * state.betPerLine * mult;
+
+      // Scatter → FS + scântei
+      const scat = countScatter(state.grid); let fsAward=0;
+      if(scat>=3){ fsAward=10; state.freeSpins+=fsAward; Sfx.scatter(); sparkEmitter.explode(50, W/2, gridY+cellH*1.5); }
+
+      const totalWin = lineWin + (expandWin * mult);
+
+      if(totalWin>0){
+        Sfx.win();
+        confettiEmitters.forEach(em => em.explode(18, W/2 + (Math.random()-0.5)*140, gridY + cellH*1.2));
+        await countUp(totalWin,(v)=>ui.setMsg(`🏆 Câștig: ${v}`));
+        state.pendingWin = totalWin; // -> Gamble overlay
+        ui.openGamble();
+      } else {
+        if(state.freeSpins>0){ state.freeSpins--; if(state.freeSpins===0) state.expandingSymbol=null; }
+      }
+
+      ui.refreshHUD();
+      if(res.linesHits.length){ await highlightLines(res.linesHits); }
+      if(totalWin===0 && fsAward>0) ui.setMsg(`🎁 +${fsAward} Free Spins!`);
+      if(totalWin===0 && fsAward===0) ui.setMsg('');
+
+      state.spinning=false; ui.setButtons(true);
+    }
+
+    // ---------- Evaluate & helpers ----------
+    function countScatter(grid){ let n=0; for(let r=0;r<3;r++) for(let c=0;c<5;c++) if(grid[r][c]===SCATTER) n++; return n; }
+    function evalLines(grid){
+      let win=0; const hits=[];
+      for(let li=0;li<LINES.length;li++){
+        const line=LINES[li], seq=[]; for(let c=0;c<5;c++) seq.push(grid[line[c]][c]);
+        let base=null; for(let i=0;i<seq.length;i++){ if(seq[i]!==WILD){ base=seq[i]; break; } } if(!base) base=WILD;
+        let cnt=0; for(let i=0;i<seq.length;i++){ const s=seq[i]; if(s===base||s===WILD||base===WILD) cnt++; else break; }
+        if(cnt>=3){ const pay=PAY[base]||{}; const add=cnt===5?pay[5]:cnt===4?pay[4]:pay[3]||0; if(add>0){ win+=add; const cells=[]; for(let c=0;c<cnt;c++) cells.push({c,r:line[c]}); hits.push({line:li+1,count:cnt,base,pay:add,cells}); } }
+      }
+      return {win,linesHits:hits};
+    }
+
+    // ---------- Reel animation ----------
+    async function animateAll(scene,target){
+      const delays=[0,80,160,240,320]; const jobs=[];
+      for(let c=0;c<state.cols;c++) jobs.push(animReel(scene,reels[c],c,target,delays[c]));
+      await Promise.all(jobs);
+    }
+    async function animReel(scene,cont,c,target,delay){
+      await wait(delay);
+      const steps=18, temp=[]; for(let i=0;i<state.rows+6;i++) temp.push(bagSymbol());
+      for(let i=0;i<steps;i++){
+        Sfx.roll();
+        cont.y += cellH/3;
+        if(cont.y >= gridY + cellH){
+          cont.y -= cellH; cont.removeAt(cont.length-1,true);
+          const cell=cellContainer(scene,temp[i%temp.length],c,0);
+          for(let k=0;k<cont.length;k++) cont.list[k].y=(k+1)*cellH; cell.y=0; cont.addAt(cell,0);
+        }
+        await wait(22 + i*2);
+      }
+      cont.removeAll(true);
+      for(let r=0;r<state.rows;r++){ cont.add(cellContainer(scene,target[r][c],c,r)); }
+      cont.y=gridY;
+    }
+
+    // ---------- Highlights & FX ----------
+    async function highlightLines(hits){
+      const cycles=Math.min(3,1+hits.length);
+      for(let cyc=0;cyc<cycles;cyc++){
+        gLines.clear(); gCells.clear();
+        for(const h of hits){
+          gLines.lineStyle(3,0xffd166,.9);
+          const pts=[]; for(let c=0;c<5;c++){ const r=LINES[h.line-1][c]; pts.push({x:gridX+c*cellW+(cellW-8)/2, y:gridY+r*cellH+(cellH-8)/2}); }
+          gLines.beginPath(); gLines.moveTo(pts[0].x,pts[0].y); for(let i=1;i<pts.length;i++) gLines.lineTo(pts[i].x,pts[i].y); gLines.strokePath();
+          for(let i=0;i<h.count;i++){ const {c,r}=h.cells[i]; const x=gridX+c*cellW+2, y=gridY+r*cellH+2; gCells.lineStyle(3,0xfff3bf,1); gCells.strokeRect(x,y,cellW-12,cellH-12); }
+        }
+        await wait(260);
+      }
+      gLines.clear(); gCells.clear();
+    }
+    async function highlightExp(reelsIdx,sym){
+      gExp.clear(); gExp.fillStyle(0xffe066,.18); gExp.lineStyle(3,0xffc300,.9);
+      for(const c of reelsIdx){ const x=gridX+c*cellW+2,y=gridY+2; gExp.fillRect(x,y,cellW-12,cellH*3-12); gExp.strokeRect(x,y,cellW-12,cellH*3-12); }
+      for(const c of reelsIdx){ const cont=reels[c]; cont.removeAll(true); for(let r=0;r<3;r++) cont.add(cellContainer(cont.scene,sym,c,r)); }
+      await wait(500); gExp.clear();
+    }
+    function glowWilds(scene){
+      wildRects.forEach(r=>r.destroy()); wildRects=[];
+      for(let c=0;c<state.cols;c++){
+        for(let r=0;r<state.rows;r++){
+          if(state.grid[r][c]===WILD){
+            const x=gridX+c*cellW+4, y=gridY+r*cellH+4;
+            const rect=scene.add.rectangle(x+(cellW-16)/2, y+(cellH-16)/2, cellW-16, cellH-16, 0xfff3bf, 0.12)
+              .setStrokeStyle(2,0xffe066).setBlendMode(Phaser.BlendModes.ADD);
+            scene.tweens.add({ targets: rect, alpha: {from:0.15,to:0.4}, yoyo:true, repeat:6, duration:180 });
+            wildRects.push(rect);
+          }
+        }
+      }
+    }
+
+    // ---------- Misc ----------
+    async function countUp(amount,onTick){ const steps=Math.min(30,Math.max(10,Math.floor(amount/5))); for(let i=1;i<=steps;i++){ await wait(18); onTick && onTick(Math.floor(amount*i/steps)); } }
+  </script>
+</body>
+</html>
